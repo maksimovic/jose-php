@@ -5,7 +5,9 @@ namespace test;
 use JOSE_JWE;
 use JOSE_JWT;
 
+use phpseclib\Crypt\AES;
 use phpseclib\Crypt\Random;
+use phpseclib\Crypt\RSA;
 
 class JWETest extends JOSETestCase
 {
@@ -288,7 +290,7 @@ class JWETest extends JOSETestCase
         $jwe_decoded = JOSE_JWT::decode($jwe->toString());
         // Corrupt the authentication tag
         $jwe_decoded->authentication_tag = 'invalid';
-        $this->expectException('JOSE_Exception_UnexpectedAlgorithm');
+        $this->expectException('JOSE_Exception_DecryptionFailed');
         $jwe_decoded->decrypt($this->rsa_keys['private']);
     }
 
@@ -363,5 +365,116 @@ class JWETest extends JOSETestCase
         $jwe_decoded = JOSE_JWT::decode($jwe->toString());
         $decrypted = $jwe_decoded->decrypt($this->rsa_keys['private']);
         $this->assertEquals($long_text, $decrypted->plain_text);
+    }
+
+    /**
+     * @dataProvider rsaKeyProvider
+     */
+    function testDecryptDirWithRSAKeyIsRefused($key)
+    {
+        $token = $this->buildToken('dir', (string) $key, '');
+        $this->expectException('JOSE_Exception_UnexpectedAlgorithm');
+        JOSE_JWT::decode($token)->decrypt($key);
+    }
+
+    /**
+     * @dataProvider rsaKeyProvider
+     */
+    function testEncryptDirWithRSAKeyIsRefused($key)
+    {
+        $jwe = new JOSE_JWE($this->plain_text);
+        $this->expectException('JOSE_Exception_UnexpectedAlgorithm');
+        $jwe->encrypt($key, 'dir');
+    }
+
+    function rsaKeyProvider()
+    {
+        $pem = file_get_contents(__DIR__ . '/fixtures/private_key.pem');
+        $rsa = new RSA();
+        $rsa->loadKey($pem);
+        $public = new RSA();
+        $public->loadKey(file_get_contents(__DIR__ . '/fixtures/public_key.pem'));
+
+        return array(
+            'PKCS#1 PEM' => array($pem),
+            'PKCS#8 PEM' => array($rsa->getPrivateKey(RSA::PRIVATE_FORMAT_PKCS8)),
+            'base64 without PEM header' => array(preg_replace('/-----[^-]+-----|\s/', '', $pem)),
+            'RSA instance' => array($rsa),
+            'JWK' => array(\JOSE_JWK::encode($public))
+        );
+    }
+
+    function testDecryptDirWithOtherPEMIsRefused()
+    {
+        $pem = "-----BEGIN EC PRIVATE KEY-----\n" . base64_encode(str_repeat('x', 90)) . "\n-----END EC PRIVATE KEY-----";
+        $token = $this->buildToken('dir', $pem, '');
+        $this->expectException('JOSE_Exception_UnexpectedAlgorithm');
+        JOSE_JWT::decode($token)->decrypt($pem);
+    }
+
+    /**
+     * @dataProvider brokenTokenProvider
+     */
+    function testBrokenTokensFailTheSameWay($algorithm, $breakage)
+    {
+        $token = $this->buildBrokenToken($algorithm, $breakage);
+        $jwe = JOSE_JWT::decode($token);
+        try {
+            $jwe->decrypt($this->rsa_keys['private']);
+            $this->fail('A broken token was decrypted');
+        } catch (\JOSE_Exception $e) {
+            $this->assertSame('JOSE_Exception_DecryptionFailed', get_class($e));
+            $this->assertSame('Payload decryption failed', $e->getMessage());
+            $this->assertNull($jwe->plain_text);
+        }
+    }
+
+    function brokenTokenProvider()
+    {
+        $cases = array();
+        foreach (array('RSA1_5', 'RSA-OAEP') as $algorithm) {
+            foreach (array('rsa padding', 'encrypted key length', 'short key', 'long key', 'cipher text', 'tag') as $breakage) {
+                $cases["$algorithm, $breakage"] = array($algorithm, $breakage);
+            }
+        }
+        return $cases;
+    }
+
+    private function buildBrokenToken($algorithm, $breakage)
+    {
+        $rsa = new RSA();
+        $rsa->loadKey($this->rsa_keys['public']);
+        $rsa->setEncryptionMode($algorithm === 'RSA1_5' ? RSA::ENCRYPTION_PKCS1 : RSA::ENCRYPTION_OAEP);
+        $lengths = array('short key' => 10, 'long key' => 40);
+        $key = Random::string(isset($lengths[$breakage]) ? $lengths[$breakage] : 256 / 8);
+        $encrypted_key = $rsa->encrypt($key);
+        if ($breakage === 'rsa padding') {
+            $encrypted_key = "\0" . Random::string(strlen($encrypted_key) - 1);
+        } else if ($breakage === 'encrypted key length') {
+            $encrypted_key = 'too short';
+        }
+        $segments = explode('.', $this->buildToken($algorithm, $key, $encrypted_key));
+        if ($breakage === 'cipher text') {
+            $segments[3] = \JOSE_URLSafeBase64::encode(Random::string(16));
+        } else if ($breakage === 'tag') {
+            $segments[4] = \JOSE_URLSafeBase64::encode(Random::string(16));
+        }
+        return implode('.', $segments);
+    }
+
+    private function buildToken($algorithm, $key, $encrypted_key)
+    {
+        $header = \JOSE_URLSafeBase64::encode(json_encode(array('alg' => $algorithm, 'enc' => 'A128CBC-HS256')));
+        $iv = Random::string(16);
+        $aes = new AES(AES::MODE_CBC);
+        $aes->setKey(str_pad(substr($key, 16), 16, "\0"));
+        $aes->setIV($iv);
+        $cipher_text = $aes->encrypt($this->plain_text ?: 'Hello World');
+        $secured_input = $header . $iv . $cipher_text . pack('N2', 0, strlen($header) * 8);
+        $tag = substr(hash_hmac('sha256', $secured_input, substr($key, 0, 16), true), 0, 16);
+
+        return implode('.', array_merge(array($header), array_map(array('JOSE_URLSafeBase64', 'encode'), array(
+            $encrypted_key, $iv, $cipher_text, $tag
+        ))));
     }
 }

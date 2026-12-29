@@ -47,8 +47,8 @@ class JOSE_JWE extends JOSE_JWT {
     function decrypt($private_key_or_secret) {
         $this->decryptContentEncryptionKey($private_key_or_secret);
         $this->deriveEncryptionAndMacKeys();
-        $this->decryptCipherText();
         $this->checkAuthenticationTag();
+        $this->decryptCipherText();
         return $this;
     }
 
@@ -123,6 +123,7 @@ class JOSE_JWE extends JOSE_JWT {
 
     private function generateContentEncryptionKey($public_key_or_secret) {
         if ($this->header['alg'] == 'dir') {
+            $this->rejectAsymmetricKey($public_key_or_secret);
             $this->content_encryption_key = $public_key_or_secret;
         } else {
             switch ($this->header['enc']) {
@@ -168,20 +169,19 @@ class JOSE_JWE extends JOSE_JWT {
     }
 
     private function decryptContentEncryptionKey($private_key_or_secret) {
-        $this->generateContentEncryptionKey(null); # NOTE: run this always not to make timing difference
+        $this->generateContentEncryptionKey($private_key_or_secret); # NOTE: run this always not to make timing difference
         $fake_content_encryption_key = $this->content_encryption_key;
         switch ($this->header['alg']) {
             case 'RSA1_5':
                 $rsa = $this->rsa($private_key_or_secret, RSA::ENCRYPTION_PKCS1);
-                $this->content_encryption_key = $rsa->decrypt($this->jwe_encrypted_key);
+                $this->content_encryption_key = @$rsa->decrypt($this->jwe_encrypted_key);
                 break;
             case 'RSA-OAEP':
                 $rsa = $this->rsa($private_key_or_secret, RSA::ENCRYPTION_OAEP);
-                $this->content_encryption_key = $rsa->decrypt($this->jwe_encrypted_key);
+                $this->content_encryption_key = @$rsa->decrypt($this->jwe_encrypted_key);
                 break;
             case 'dir':
-                $this->content_encryption_key = $private_key_or_secret;
-                break;
+                return;
             case 'A128KW':
             case 'A256KW':
             case 'ECDH-ES':
@@ -191,12 +191,23 @@ class JOSE_JWE extends JOSE_JWT {
             default:
                 throw new JOSE_Exception_UnexpectedAlgorithm('Unknown algorithm');
         }
-        if (!$this->content_encryption_key) {
+        if (strlen((string) $this->content_encryption_key) !== strlen($fake_content_encryption_key)) {
             # NOTE:
             #  Not to disclose timing difference between CEK decryption error and others.
             #  Mitigating Bleichenbacher Attack on PKCS#1 v1.5
             #  ref.) http://inaz2.hatenablog.com/entry/2016/01/26/222303
             $this->content_encryption_key = $fake_content_encryption_key;
+        }
+    }
+
+    private function rejectAsymmetricKey($key) {
+        if (
+            $key instanceof JOSE_JWK ||
+            $key instanceof RSA ||
+            strpos((string) $key, '-----BEGIN ') !== false ||
+            (new RSA())->loadKey($key)
+        ) {
+            throw new JOSE_Exception_UnexpectedAlgorithm('"dir" requires a shared secret, not an asymmetric key');
         }
     }
 
@@ -287,7 +298,7 @@ class JOSE_JWE extends JOSE_JWT {
         if (hash_equals($this->authentication_tag, $this->calculateAuthenticationTag())) {
             return true;
         } else {
-            throw new JOSE_Exception_UnexpectedAlgorithm('Invalid authentication tag');
+            throw new JOSE_Exception_DecryptionFailed('Payload decryption failed');
         }
     }
 }
