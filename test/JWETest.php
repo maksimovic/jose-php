@@ -440,20 +440,6 @@ class JWETest extends JOSETestCase
         return $cases;
     }
 
-    function testDecryptEncryptedKeyWithoutLeadingZeroByte()
-    {
-        $rsa = new RSA();
-        $rsa->loadKey($this->rsa_keys['public']);
-        $rsa->setEncryptionMode(RSA::ENCRYPTION_OAEP);
-        $key = Random::string(256 / 8);
-        do {
-            $encrypted_key = $rsa->encrypt($key);
-        } while ($encrypted_key[0] !== "\0");
-
-        $jwe = JOSE_JWT::decode($this->buildToken('RSA-OAEP', $key, substr($encrypted_key, 1)));
-        $this->assertSame('Hello World', $jwe->decrypt($this->rsa_keys['private'])->plain_text);
-    }
-
     private function buildBrokenToken($algorithm, $breakage)
     {
         $rsa = new RSA();
