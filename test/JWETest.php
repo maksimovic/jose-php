@@ -433,7 +433,7 @@ class JWETest extends JOSETestCase
     {
         $cases = array();
         foreach (array('RSA1_5', 'RSA-OAEP') as $algorithm) {
-            foreach (array('rsa padding', 'encrypted key length', 'short key', 'long key', 'cipher text', 'tag') as $breakage) {
+            foreach (array('rsa padding', 'encrypted key length', 'two rsa blocks', 'short key', 'long key', 'cipher text', 'tag') as $breakage) {
                 $cases["$algorithm, $breakage"] = array($algorithm, $breakage);
             }
         }
@@ -452,6 +452,8 @@ class JWETest extends JOSETestCase
             $encrypted_key = "\0" . Random::string(strlen($encrypted_key) - 1);
         } else if ($breakage === 'encrypted key length') {
             $encrypted_key = 'too short';
+        } else if ($breakage === 'two rsa blocks') {
+            $encrypted_key = $rsa->encrypt(substr($key, 0, 16)) . $rsa->encrypt(substr($key, 16));
         }
         $segments = explode('.', $this->buildToken($algorithm, $key, $encrypted_key));
         if ($breakage === 'cipher text') {

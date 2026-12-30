@@ -173,12 +173,10 @@ class JOSE_JWE extends JOSE_JWT {
         $fake_content_encryption_key = $this->content_encryption_key;
         switch ($this->header['alg']) {
             case 'RSA1_5':
-                $rsa = $this->rsa($private_key_or_secret, RSA::ENCRYPTION_PKCS1);
-                $this->content_encryption_key = @$rsa->decrypt($this->jwe_encrypted_key);
+                $this->content_encryption_key = $this->decryptSingleBlock($this->rsa($private_key_or_secret, RSA::ENCRYPTION_PKCS1));
                 break;
             case 'RSA-OAEP':
-                $rsa = $this->rsa($private_key_or_secret, RSA::ENCRYPTION_OAEP);
-                $this->content_encryption_key = @$rsa->decrypt($this->jwe_encrypted_key);
+                $this->content_encryption_key = $this->decryptSingleBlock($this->rsa($private_key_or_secret, RSA::ENCRYPTION_OAEP));
                 break;
             case 'dir':
                 return;
@@ -198,6 +196,14 @@ class JOSE_JWE extends JOSE_JWT {
             #  ref.) http://inaz2.hatenablog.com/entry/2016/01/26/222303
             $this->content_encryption_key = $fake_content_encryption_key;
         }
+    }
+
+    private function decryptSingleBlock(RSA $rsa) {
+        # NOTE: phpseclib decrypts longer input block by block and joins the results
+        if (strlen($this->jwe_encrypted_key) > ceil($rsa->getSize() / 8)) {
+            return false;
+        }
+        return @$rsa->decrypt($this->jwe_encrypted_key);
     }
 
     private function rejectAsymmetricKey($key) {
